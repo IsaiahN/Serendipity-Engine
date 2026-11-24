@@ -7,8 +7,9 @@
  */
 import { create } from 'zustand';
 import { storeApiKey, getApiKey, removeApiKey, listProviders, getSetting, setSetting } from '../lib/db';
-import { LLM_PROVIDERS, getModelLimits } from '../lib/constants';
+import { LLM_PROVIDERS, LOCAL_PROVIDERS, MODEL_CATALOG_TTL, MODEL_REFRESH_INTERVAL } from '../lib/constants';
 import { fitMessagesToContext } from '../services/contextBuilder';
+import { fetchModels, MODEL_CATALOG_KEY, canDiscoverWithoutKey } from '../services/modelDiscovery';
 
 /**
  * Build the API endpoint URL for each provider
@@ -21,12 +22,27 @@ const PROVIDER_ENDPOINTS = {
   ollama: 'http://localhost:11434/api/chat',
   lmstudio: 'http://localhost:1234/v1/chat/completions',
   openrouter: 'https://openrouter.ai/api/v1/chat/completions',
+  huggingface: 'https://router.huggingface.co/v1/chat/completions',
   custom: null, // user-provided
 };
 
-// Self-configured providers (local servers + custom endpoints) the user points
-// at their own base URL. Local ones don't require a real API key.
-const LOCAL_PROVIDERS = ['ollama', 'lmstudio'];
+/** Deduplicate model IDs while preserving curated → live → custom order. */
+const uniqueModels = (list) => [...new Set(
+  (list || []).filter(m => typeof m === 'string' && m.trim()).map(m => m.trim())
+)];
+
+/** Sensible fallback model IDs for OpenAI-compatible providers. */
+const DEFAULT_CHAT_MODEL = {
+  deepseek: 'deepseek-chat',
+  openrouter: 'openai/gpt-4o',
+  huggingface: 'deepseek-ai/DeepSeek-V4.1-Flash:fastest',
+};
+const defaultChatModel = (key) => DEFAULT_CHAT_MODEL[key] || 'gpt-4o';
+
+// Timer handle for the periodic model-catalogue refresh (module scope, not store state).
+let _modelRefreshTimer = null;
+// Serialise catalogue writes so parallel refreshes can't overwrite each other.
+let _catalogPersistChain = Promise.resolve();
 
 /**
  * Lazy load settings store to avoid circular dependencies
@@ -92,6 +108,8 @@ export const useLlmStore = create((set, get) => ({
   isStreaming: false,
   // Whether any provider needs reconnection (encryption key lost)
   needsReconnect: false,
+  // Live model catalogues: { [providerKey]: { models, customModels, fetchedAt, source, error } }
+  modelsByProvider: {},
 
   /**
    * Load saved providers from IndexedDB
@@ -239,11 +257,12 @@ export const useLlmStore = create((set, get) => ({
         case 'openai':
         case 'deepseek':
         case 'openrouter':
+        case 'huggingface':
         case 'lmstudio':
         case 'custom': {
           const url = get().providers[providerKey]?.baseUrl || PROVIDER_ENDPOINTS[providerKey];
           if (!url) return { success: false, error: 'No base URL configured for this provider.' };
-          const defaultModel = providerKey === 'deepseek' ? 'deepseek-chat' : 'gpt-4o';
+          const defaultModel = defaultChatModel(providerKey);
           const headers = { 'Content-Type': 'application/json' };
           // Send auth only when a key is present (LM Studio / local servers don't need one).
           if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
@@ -523,6 +542,7 @@ export const useLlmStore = create((set, get) => ({
         case 'openai':
         case 'deepseek':
         case 'openrouter':
+        case 'huggingface':
         case 'lmstudio':
         case 'custom': {
           const url = provider.baseUrl || PROVIDER_ENDPOINTS[providerKey];
@@ -534,7 +554,7 @@ export const useLlmStore = create((set, get) => ({
               method: 'POST',
               headers,
               body: JSON.stringify({
-                model: provider.model || (providerKey === 'deepseek' ? 'deepseek-chat' : 'gpt-4o'),
+                model: provider.model || defaultChatModel(providerKey),
                 max_tokens: outputTokens,
                 messages: msgs,
                 stream,
@@ -824,6 +844,7 @@ export const useLlmStore = create((set, get) => ({
         case 'openai':
         case 'deepseek':
         case 'openrouter':
+        case 'huggingface':
         case 'lmstudio':
         case 'custom': {
           const url = provider.baseUrl || PROVIDER_ENDPOINTS[providerKey];
@@ -835,7 +856,7 @@ export const useLlmStore = create((set, get) => ({
               method: 'POST',
               headers,
               body: JSON.stringify({
-                model: provider.model || (providerKey === 'deepseek' ? 'deepseek-chat' : 'gpt-4o'),
+                model: provider.model || defaultChatModel(providerKey),
                 max_tokens: streamMaxTokens,
                 messages: streamMsgs,
                 stream: true,
@@ -977,6 +998,146 @@ export const useLlmStore = create((set, get) => ({
       throw err;
     } finally {
       set({ currentAbortController: null, isStreaming: false });
+    }
+  },
+
+  // ── Live model discovery ────────────────────────────────────────
+
+  /** Persist the current in-memory catalogues to IndexedDB (serialised). */
+  _persistModelCatalog: () => {
+    const snapshot = get().modelsByProvider;
+    _catalogPersistChain = _catalogPersistChain
+      .then(() => setSetting(MODEL_CATALOG_KEY, snapshot))
+      .catch(err => console.warn('[LLM] Could not save model catalogue:', err.message));
+    return _catalogPersistChain;
+  },
+
+  /** Restore cached catalogues from a previous session. */
+  loadModelCatalog: async () => {
+    try {
+      const saved = await getSetting(MODEL_CATALOG_KEY, {});
+      set({
+        modelsByProvider: (saved && typeof saved === 'object' && !Array.isArray(saved)) ? saved : {},
+      });
+    } catch (err) {
+      console.warn('[LLM] Could not load model catalogue:', err.message);
+    }
+  },
+
+  /**
+   * All models available for a provider: curated fallback + live-discovered +
+   * user-added custom IDs. Curated entries come first so the picker stays
+   * stable when a catalogue refresh changes the live ordering.
+   */
+  getModelsForProvider: (providerKey) => {
+    const def = LLM_PROVIDERS.find(p => p.key === providerKey);
+    const entry = get().modelsByProvider[providerKey] || {};
+    return uniqueModels([
+      ...(def?.models || []),
+      ...(entry.models || []),
+      ...(entry.customModels || []),
+    ]);
+  },
+
+  /**
+   * Refresh one provider's catalogue from its live endpoint.
+   * Uses the cache when it is still fresh unless `force` is set. Network or
+   * auth failures silently fall back to the curated/custom list and record an
+   * error for the UI to display.
+   */
+  discoverModels: async (providerKey, { force = false } = {}) => {
+    const def = LLM_PROVIDERS.find(p => p.key === providerKey);
+    if (!def) return get().getModelsForProvider(providerKey);
+
+    const entry = get().modelsByProvider[providerKey] || {};
+    const isFresh = entry.fetchedAt && (Date.now() - entry.fetchedAt < MODEL_CATALOG_TTL);
+    if (!force && isFresh && entry.source === 'live') {
+      return get().getModelsForProvider(providerKey);
+    }
+
+    const apiKey = await getApiKey(providerKey).catch(() => null);
+    // Providers that need a key can't be queried anonymously. Keep their
+    // curated list instead of generating a guaranteed-failing request.
+    if (!apiKey && !canDiscoverWithoutKey(providerKey) && (def.models?.length || 0) > 0) {
+      return get().getModelsForProvider(providerKey);
+    }
+
+    const baseUrl = get().providers[providerKey]?.baseUrl || def.defaultBaseUrl || null;
+    if (providerKey === 'custom' && !baseUrl) {
+      return get().getModelsForProvider(providerKey);
+    }
+
+    try {
+      const live = await fetchModels({ providerKey, apiKey, baseUrl });
+      const updated = {
+        ...entry,
+        models: live,
+        customModels: entry.customModels || [],
+        fetchedAt: Date.now(),
+        source: 'live',
+        error: null,
+      };
+      set(s => ({ modelsByProvider: { ...s.modelsByProvider, [providerKey]: updated } }));
+      await get()._persistModelCatalog();
+      return get().getModelsForProvider(providerKey);
+    } catch (err) {
+      const updated = {
+        ...entry,
+        models: entry.models || [],
+        customModels: entry.customModels || [],
+        fetchedAt: entry.fetchedAt || null,
+        source: 'curated',
+        error: err.message || 'Could not refresh models',
+      };
+      set(s => ({ modelsByProvider: { ...s.modelsByProvider, [providerKey]: updated } }));
+      return get().getModelsForProvider(providerKey);
+    }
+  },
+
+  /** Refresh every provider catalogue (used by the periodic timer). */
+  refreshAllModels: async ({ force = false } = {}) => {
+    await Promise.allSettled(
+      LLM_PROVIDERS.map(def => get().discoverModels(def.key, { force }))
+    );
+  },
+
+  /** Remember a model ID the user typed so it appears in the picker forever. */
+  addCustomModel: async (providerKey, model) => {
+    const name = String(model || '').trim();
+    if (!name) return false;
+    const entry = get().modelsByProvider[providerKey] || {};
+    const updated = {
+      ...entry,
+      customModels: uniqueModels([...(entry.customModels || []), name]),
+      fetchedAt: entry.fetchedAt || null,
+    };
+    set(s => ({ modelsByProvider: { ...s.modelsByProvider, [providerKey]: updated } }));
+    await get()._persistModelCatalog();
+    return true;
+  },
+
+  removeCustomModel: async (providerKey, model) => {
+    const entry = get().modelsByProvider[providerKey] || {};
+    const updated = {
+      ...entry,
+      customModels: (entry.customModels || []).filter(m => m !== model),
+    };
+    set(s => ({ modelsByProvider: { ...s.modelsByProvider, [providerKey]: updated } }));
+    await get()._persistModelCatalog();
+  },
+
+  /** Start/stop the background refresh while the Settings screen is mounted. */
+  startModelAutoRefresh: (intervalMs = MODEL_REFRESH_INTERVAL) => {
+    if (_modelRefreshTimer) return;
+    _modelRefreshTimer = setInterval(() => {
+      get().refreshAllModels({ force: true });
+    }, intervalMs);
+  },
+
+  stopModelAutoRefresh: () => {
+    if (_modelRefreshTimer) {
+      clearInterval(_modelRefreshTimer);
+      _modelRefreshTimer = null;
     }
   },
 

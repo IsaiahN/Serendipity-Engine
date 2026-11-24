@@ -259,16 +259,31 @@ export const CONTENT_RATINGS = ['G', 'PG', 'PG-13', 'R', '18+'];
 // `defaultBaseUrl` is the chat endpoint used for self-configured providers
 // (local servers or custom OpenAI-compatible APIs). `local` providers run on
 // the user's machine and do not require an API key.
+//
+// `modelsUrl` is the provider's LIVE model catalogue endpoint. The app queries
+// these on mount and on a timer so the model picker is always up to date —
+// new models appear automatically without shipping a code update. `models`
+// here is only a fallback for when discovery is offline or unauthenticated.
 export const LLM_PROVIDERS = [
-  { key: 'anthropic', label: 'Anthropic (Claude)', models: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5-20251001', 'claude-sonnet-4-5', 'claude-opus-4-5'], apiKeyUrl: 'https://console.anthropic.com/settings/keys' },
-  { key: 'openai', label: 'OpenAI', models: ['gpt-4o', 'gpt-4-turbo', 'gpt-4', 'gpt-3.5-turbo'], apiKeyUrl: 'https://platform.openai.com/api-keys' },
-  { key: 'deepseek', label: 'DeepSeek', models: ['deepseek-chat', 'deepseek-reasoner'], apiKeyUrl: 'https://platform.deepseek.com/api_keys' },
-  { key: 'google', label: 'Google (Gemini)', models: ['gemini-2.0-flash', 'gemini-1.5-pro', 'gemini-1.5-flash'], apiKeyUrl: 'https://aistudio.google.com/apikey' },
-  { key: 'ollama', label: 'Ollama (Local)', models: [], local: true, defaultBaseUrl: 'http://localhost:11434/api/chat', apiKeyUrl: 'https://ollama.com/download' },
-  { key: 'lmstudio', label: 'LM Studio (Local)', models: [], local: true, defaultBaseUrl: 'http://localhost:1234/v1/chat/completions', apiKeyUrl: 'https://lmstudio.ai/' },
-  { key: 'openrouter', label: 'OpenRouter', models: [], apiKeyUrl: 'https://openrouter.ai/keys' },
+  { key: 'anthropic', label: 'Anthropic (Claude)', models: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5-20251001', 'claude-sonnet-4-5', 'claude-opus-4-5'], modelsUrl: 'https://api.anthropic.com/v1/models', apiKeyUrl: 'https://console.anthropic.com/settings/keys' },
+  { key: 'openai', label: 'OpenAI', models: ['gpt-4o', 'gpt-4-turbo', 'gpt-4', 'gpt-3.5-turbo'], modelsUrl: 'https://api.openai.com/v1/models', apiKeyUrl: 'https://platform.openai.com/api-keys' },
+  { key: 'deepseek', label: 'DeepSeek', models: ['deepseek-chat', 'deepseek-reasoner'], modelsUrl: 'https://api.deepseek.com/models', apiKeyUrl: 'https://platform.deepseek.com/api_keys' },
+  { key: 'google', label: 'Google (Gemini)', models: ['gemini-2.0-flash', 'gemini-1.5-pro', 'gemini-1.5-flash'], modelsUrl: 'https://generativelanguage.googleapis.com/v1beta/models', apiKeyUrl: 'https://aistudio.google.com/apikey' },
+  { key: 'ollama', label: 'Ollama (Local)', models: [], local: true, defaultBaseUrl: 'http://localhost:11434/api/chat', modelsUrl: 'http://localhost:11434/api/tags', apiKeyUrl: 'https://ollama.com/download' },
+  { key: 'lmstudio', label: 'LM Studio (Local)', models: [], local: true, defaultBaseUrl: 'http://localhost:1234/v1/chat/completions', modelsUrl: 'http://localhost:1234/v1/models', apiKeyUrl: 'https://lmstudio.ai/' },
+  { key: 'openrouter', label: 'OpenRouter', models: [], modelsUrl: 'https://openrouter.ai/api/v1/models', apiKeyUrl: 'https://openrouter.ai/keys' },
+  { key: 'huggingface', label: 'Hugging Face (Inference Providers)', models: [], modelsUrl: 'https://router.huggingface.co/v1/models', defaultBaseUrl: 'https://router.huggingface.co/v1/chat/completions', apiKeyUrl: 'https://huggingface.co/settings/tokens/new?ownUserPermissions=inference.serverless.write&tokenType=fineGrained' },
   { key: 'custom', label: 'Custom (OpenAI-compatible)', models: [], custom: true, defaultBaseUrl: '' },
 ];
+
+// Providers whose model catalogue is public (or local) and can be discovered
+// without an API key. Everything else needs a stored key before we call it.
+export const PUBLIC_DISCOVERY_PROVIDERS = ['ollama', 'lmstudio', 'openrouter', 'huggingface', 'custom'];
+
+// How long a discovered model list is considered fresh before it is re-fetched.
+export const MODEL_CATALOG_TTL = 6 * 60 * 60 * 1000; // 6 hours
+// How often the app refreshes every catalogue while Settings is open.
+export const MODEL_REFRESH_INTERVAL = 30 * 60 * 1000; // 30 minutes
 
 // Providers the user configures with their own base URL: local servers
 // (Ollama, LM Studio) and custom OpenAI-compatible endpoints (BYOK).
