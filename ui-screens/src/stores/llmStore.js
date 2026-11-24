@@ -7,7 +7,7 @@
  */
 import { create } from 'zustand';
 import { storeApiKey, getApiKey, removeApiKey, listProviders, getSetting, setSetting } from '../lib/db';
-import { LLM_PROVIDERS, LOCAL_PROVIDERS, MODEL_CATALOG_TTL, MODEL_REFRESH_INTERVAL } from '../lib/constants';
+import { LLM_PROVIDERS, LOCAL_PROVIDERS, MODEL_CATALOG_TTL, MODEL_REFRESH_INTERVAL, getModelLimits } from '../lib/constants';
 import { fitMessagesToContext } from '../services/contextBuilder';
 import { fetchModels, MODEL_CATALOG_KEY, canDiscoverWithoutKey } from '../services/modelDiscovery';
 
