@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Serendipity | StoryWeaver",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "An AI-powered creative writing workbench that guides authors through building complete works of fiction.",
   "permissions": [],
   "host_permissions": [
@@ -10,8 +10,10 @@
     "https://api.deepseek.com/*",
     "https://generativelanguage.googleapis.com/*",
     "https://openrouter.ai/*",
-    "http://localhost:11434/*",
-    "http://localhost:1234/*"
+    "https://router.huggingface.co/*",
+    "https://*/*",
+    "http://localhost:*",
+    "http://127.0.0.1:*"
   ],
   "action": {
     "default_popup": "popup.html",
@@ -27,6 +29,6 @@
     "128": "icons/icon-128.png"
   },
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http://localhost:11434 http://localhost:1234;"
+    "extension_pages": "script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http://localhost:* http://127.0.0.1:*;"
   }
 }
