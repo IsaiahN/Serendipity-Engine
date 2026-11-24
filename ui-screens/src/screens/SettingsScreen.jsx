@@ -149,6 +149,134 @@ function Select({ options, value, onChange }) {
   );
 }
 
+const CUSTOM_MODEL_VALUE = '__custom_model__';
+
+function timeAgo(ts) {
+  if (!ts) return 'never';
+  const mins = Math.max(0, Math.floor((Date.now() - ts) / 60000));
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+}
+
+// ─── Live Model Picker ───
+// Combines the curated fallback list, models discovered from the provider's
+// live catalogue, and any model IDs the user adds themselves. The custom
+// option turns into a free-text field so any future model works immediately.
+function ModelPicker({ providerKey, value, onChange }) {
+  const entry = useLlmStore(s => s.modelsByProvider[providerKey]);
+  const discoverModels = useLlmStore(s => s.discoverModels);
+  const addCustomModel = useLlmStore(s => s.addCustomModel);
+  const [refreshing, setRefreshing] = useState(false);
+  const [customMode, setCustomMode] = useState(false);
+  const [draft, setDraft] = useState('');
+
+  const curated = LLM_PROVIDERS.find(p => p.key === providerKey)?.models || [];
+  const models = [...new Set([...curated, ...(entry?.models || []), ...(entry?.customModels || [])])];
+
+  // Only reset custom mode when the provider changes — not on every keystroke.
+  useEffect(() => {
+    const unknown = !!value && !models.includes(value);
+    setCustomMode(unknown);
+    setDraft(unknown ? value : '');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [providerKey]);
+
+  // A model added by a later catalogue refresh no longer needs custom mode.
+  useEffect(() => {
+    if (customMode && value && models.includes(value)) setCustomMode(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [models.length, value]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await discoverModels(providerKey, { force: true });
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleSelect = (next) => {
+    if (next === CUSTOM_MODEL_VALUE) {
+      // Keep the current model as the starting point for the custom field;
+      // clearing it would let the "adopt first model" effect undo the choice.
+      setDraft(value || '');
+      setCustomMode(true);
+      return;
+    }
+    setCustomMode(false);
+    onChange(next);
+  };
+
+  const commitDraft = () => {
+    const trimmed = draft.trim();
+    if (trimmed) addCustomModel(providerKey, trimmed);
+  };
+
+  const status = entry?.source === 'live' && entry.fetchedAt
+    ? `${models.length} models · live · updated ${timeAgo(entry.fetchedAt)}`
+    : entry?.error
+      ? `Live list unavailable · showing ${models.length} saved models`
+      : `${models.length} models · saved list`;
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4, minWidth: 200, maxWidth: '60%' }}>
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+        <select
+          value={customMode ? CUSTOM_MODEL_VALUE : (value || '')}
+          onChange={(e) => handleSelect(e.target.value)}
+          style={{
+            padding: '6px 10px', fontSize: '0.8rem', minWidth: 180, maxWidth: 240,
+            background: 'var(--bg-tertiary)', border: '1px solid var(--border)',
+            borderRadius: 'var(--radius-sm)', color: 'var(--text-primary)',
+            cursor: 'pointer', fontFamily: 'inherit',
+          }}
+        >
+          {!value && <option value="">Choose a model…</option>}
+          {models.map((m) => <option key={m} value={m}>{m}</option>)}
+          <option value={CUSTOM_MODEL_VALUE}>Custom model…</option>
+        </select>
+        <button
+          onClick={handleRefresh}
+          disabled={refreshing}
+          title="Refresh model list from provider"
+          style={{
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            width: 32, height: 32, flexShrink: 0,
+            background: 'var(--bg-tertiary)', border: '1px solid var(--border)',
+            borderRadius: 'var(--radius-sm)', color: 'var(--accent)',
+            cursor: refreshing ? 'default' : 'pointer', opacity: refreshing ? 0.6 : 1,
+          }}
+        >
+          <RefreshCw size={14} style={{ animation: refreshing ? 'spin 1s linear infinite' : 'none' }} />
+        </button>
+      </div>
+      {customMode && (
+        <input
+          type="text"
+          value={draft}
+          onChange={(e) => { setDraft(e.target.value); onChange(e.target.value); }}
+          onBlur={commitDraft}
+          onKeyDown={(e) => { if (e.key === 'Enter') commitDraft(); }}
+          placeholder="Any model ID, e.g. meta-llama/Llama-3.3-70B"
+          style={{
+            width: '100%', padding: '6px 10px', fontSize: '0.8rem',
+            background: 'var(--bg-primary)', border: '1px solid var(--accent-border)',
+            borderRadius: 'var(--radius-sm)', color: 'var(--text-primary)',
+            fontFamily: 'monospace',
+          }}
+        />
+      )}
+      <div style={{ fontSize: '0.65rem', color: 'var(--text-muted)', textAlign: 'right', lineHeight: 1.4 }}>
+        {status}
+      </div>
+    </div>
+  );
+}
+
 // ─── General Settings ───
 function GeneralSettings({ currentTheme, onThemeChange, onSettingChange }) {
   const updateSettings = useSettingsStore(s => s.updateSettings);
@@ -314,6 +442,7 @@ function GeneralSettings({ currentTheme, onThemeChange, onSettingChange }) {
 function AISettings({ onSettingChange }) {
   const providers = useLlmStore(s => s.providers);
   const activeProviders = useLlmStore(s => s.activeProviders);
+  const modelsByProvider = useLlmStore(s => s.modelsByProvider);
   const updateSettings = useSettingsStore(s => s.updateSettings);
   const settings = useSettingsStore(useShallow(s => ({
     auditTrail: s.auditTrail,
@@ -352,20 +481,40 @@ function AISettings({ onSettingChange }) {
     setAutoRead(settings.ttsAutoRead);
   }, [settings.roleAssignment, settings.roles, settings.auditTrail, settings.costTracking, settings.ttsAutoRead]);
 
-  // Load providers on mount
+  const [catalogReady, setCatalogReady] = useState(false);
+
+  // Restore providers and cached catalogues before any discovery runs, then
+  // keep catalogues refreshing while this screen is open.
   useEffect(() => {
-    const { loadProviders } = useLlmStore.getState();
-    loadProviders();
+    let cancelled = false;
+    (async () => {
+      const store = useLlmStore.getState();
+      await store.loadProviders();
+      await store.loadModelCatalog();
+      if (cancelled) return;
+      setCatalogReady(true);
+      store.startModelAutoRefresh();
+    })();
+    return () => {
+      cancelled = true;
+      useLlmStore.getState().stopModelAutoRefresh();
+    };
   }, []);
+
+  // Fetch the live catalogue whenever the selected provider changes.
+  useEffect(() => {
+    if (catalogReady) useLlmStore.getState().discoverModels(selectedProvider);
+  }, [selectedProvider, catalogReady]);
 
   // When selected provider changes, update model to match
   useEffect(() => {
     const def = LLM_PROVIDERS.find(p => p.key === selectedProvider);
     const existing = providers[selectedProvider];
+    const available = useLlmStore.getState().getModelsForProvider(selectedProvider);
     if (existing?.model) {
       setSelectedModel(existing.model);
-    } else if (def?.models?.length > 0) {
-      setSelectedModel(def.models[0]);
+    } else if (available.length > 0) {
+      setSelectedModel(available[0]);
     } else {
       setSelectedModel('');
     }
@@ -379,6 +528,14 @@ function AISettings({ onSettingChange }) {
     setTestResult(null);
     setShowApiKey(false);
   }, [selectedProvider, providers]);
+
+  // When a catalogue finishes loading, adopt its first model if none is chosen.
+  useEffect(() => {
+    if (!selectedModel) {
+      const available = useLlmStore.getState().getModelsForProvider(selectedProvider);
+      if (available.length) setSelectedModel(available[0]);
+    }
+  }, [modelsByProvider, selectedProvider, selectedModel]);
 
   const OAUTH_PROVIDERS = [
     { key: 'google', label: 'Google (Gemini)', status: 'available', color: '#4285f4',
@@ -448,6 +605,8 @@ function AISettings({ onSettingChange }) {
         model: selectedModel || undefined,
         baseUrl: needsBaseUrl ? (baseUrlInput.trim() || providerDef?.defaultBaseUrl || null) : null,
       });
+      // A key was just stored — pull the live catalogue for this provider now.
+      await useLlmStore.getState().discoverModels(selectedProvider, { force: true });
       setTestResult({ success: true, message: 'Saved. Click "Test Connection" to verify.' });
       setApiKeyInput('');
     } catch (err) {
@@ -743,31 +902,21 @@ function AISettings({ onSettingChange }) {
             />
           </div>
 
-          {/* Model selector */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>Model</span>
-            {providerDef?.models?.length > 0 ? (
-              <Select
-                options={providerDef.models}
-                value={selectedModel}
-                onChange={setSelectedModel}
-              />
-            ) : (
-              <input
-                type="text"
-                value={selectedModel}
-                onChange={(e) => setSelectedModel(e.target.value)}
-                placeholder="e.g. llama3, mistral, etc."
-                style={{
-                  padding: '6px 28px 6px 10px', fontSize: '0.8rem',
-                  minWidth: 140, maxWidth: '55%', marginLeft: 'auto',
-                  background: 'var(--bg-tertiary)', border: '1px solid var(--border)',
-                  borderRadius: 'var(--radius-sm)', color: 'var(--text-primary)',
-                  fontFamily: 'monospace',
-                }}
-              />
-            )}
+          {/* Model selector — live catalogue + custom entries */}
+          <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
+            <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', paddingTop: 6 }}>Model</span>
+            <ModelPicker
+              providerKey={selectedProvider}
+              value={selectedModel}
+              onChange={setSelectedModel}
+            />
           </div>
+
+          {selectedProvider === 'huggingface' && (
+            <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', lineHeight: 1.5, marginTop: -4 }}>
+              Model list is fetched live from Hugging Face Inference Providers. Add a fine-grained token with “Make calls to Inference Providers” permission, then pick any model (or type your own).
+            </div>
+          )}
 
           {/* Base URL (self-configured providers: local servers + custom endpoints) */}
           {needsBaseUrl && (
