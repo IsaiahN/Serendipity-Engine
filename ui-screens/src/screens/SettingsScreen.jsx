@@ -9,6 +9,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useProjectStore } from '../stores/projectStore';
 import SessionCostTracker from '../components/SessionCostTracker';
 import { LLM_PROVIDERS, STANDARD_ROLES, SELF_CONFIGURED_PROVIDERS, LOCAL_PROVIDERS } from '../lib/constants';
+import { requestHostPermission } from '../lib/extensionPermissions';
 import {
   Settings, Cpu, FolderOpen, Pencil, Edit3, Shield, User, Info,
   ExternalLink, Trash2, Download, Heart, RefreshCw, Key, ArrowLeft,
@@ -594,6 +595,15 @@ function AISettings({ onSettingChange }) {
     if (needsBaseUrl && !baseUrlInput.trim() && !providerDef?.defaultBaseUrl) {
       setTestResult({ success: false, message: 'Enter a base URL for this provider.' });
       return;
+    }
+    // In the Chrome extension, custom endpoints need runtime host access.
+    // Call this synchronously from the click so Chrome shows its prompt.
+    if (needsBaseUrl) {
+      const granted = await requestHostPermission(baseUrlInput.trim() || providerDef?.defaultBaseUrl || '');
+      if (!granted) {
+        setTestResult({ success: false, message: 'Chrome permission for this endpoint was not granted.' });
+        return;
+      }
     }
     setSaving(true);
     setTestResult(null);

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Serendipity | StoryWeaver",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "An AI-powered creative writing workbench that guides authors through building complete works of fiction.",
   "permissions": [],
   "host_permissions": [
@@ -11,9 +11,11 @@
     "https://generativelanguage.googleapis.com/*",
     "https://openrouter.ai/*",
     "https://router.huggingface.co/*",
-    "https://*/*",
-    "http://localhost:*",
-    "http://127.0.0.1:*"
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*"
   ],
   "action": {
     "default_popup": "popup.html",
