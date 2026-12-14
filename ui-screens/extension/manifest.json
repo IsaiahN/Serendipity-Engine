@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Serendipity | StoryWeaver",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "An AI-powered creative writing workbench that guides authors through building complete works of fiction.",
   "permissions": [],
   "host_permissions": [
